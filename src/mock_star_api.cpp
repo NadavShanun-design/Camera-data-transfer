@@ -1,6 +1,7 @@
 #include "mock_star_api.h"
 #include "tof_data_generator.h"
 #include <algorithm>
+#include <cstdio>
 
 MockStarAPI::MockStarAPI() : nextChannelId_(1) {
     // Simulate one device with 4 channels (bitmask 0b00001111)
@@ -48,8 +49,32 @@ void MockStarAPI::closeChannel(int channelId) {
 }
 
 void MockStarAPI::transmitPacket(int channelId, const std::vector<uint8_t>& data) {
-    // For simulation, just print the data size
-    printf("[MockStarAPI] Transmit on channel %d: %zu bytes\n", channelId, data.size());
+    queues_[channelId].push_back(data);
+    if (verbose_) {
+        printf("[MockStarAPI] Transmit on channel %d: %zu bytes\n", channelId, data.size());
+    }
+}
+
+std::vector<uint8_t> MockStarAPI::receiveQueuedPacket(int channelId) {
+    auto it = queues_.find(channelId);
+    if (it == queues_.end() || it->second.empty()) {
+        return {};
+    }
+    std::vector<uint8_t> packet = std::move(it->second.front());
+    it->second.pop_front();
+    return packet;
+}
+
+size_t MockStarAPI::queuedPacketCount(int channelId) const {
+    auto it = queues_.find(channelId);
+    if (it == queues_.end()) {
+        return 0;
+    }
+    return it->second.size();
+}
+
+void MockStarAPI::setVerbose(bool verbose) {
+    verbose_ = verbose;
 }
 
 std::vector<uint8_t> MockStarAPI::receivePacket(int channelId, size_t length) {
