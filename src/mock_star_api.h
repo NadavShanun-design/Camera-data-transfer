@@ -2,6 +2,8 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include <deque>
+#include <map>
 
 class ToFDataGenerator; // Forward declaration
 
@@ -32,10 +34,14 @@ public:
     int openChannelToLocalDevice(int deviceId, uint8_t channelNumber);
     // Closes a channel
     void closeChannel(int channelId);
-    // Simulates transmitting a packet (stores or logs data)
+    // Simulates transmitting a packet (queues it on the channel)
     void transmitPacket(int channelId, const std::vector<uint8_t>& data);
     // Simulates receiving a packet (returns mock data or ToF data if generator is set)
     std::vector<uint8_t> receivePacket(int channelId, size_t length);
+    // Returns the next packet queued by transmitPacket, or empty if none
+    std::vector<uint8_t> receiveQueuedPacket(int channelId);
+    size_t queuedPacketCount(int channelId) const;
+    void setVerbose(bool verbose);
     // Set a ToFDataGenerator to use for receivePacket
     void setToFDataGenerator(ToFDataGenerator* gen);
 private:
@@ -43,4 +49,6 @@ private:
     std::vector<MockChannel> channels_;
     int nextChannelId_;
     ToFDataGenerator* tofGen_ = nullptr;
+    bool verbose_ = true;
+    std::map<int, std::deque<std::vector<uint8_t>>> queues_;
 }; 

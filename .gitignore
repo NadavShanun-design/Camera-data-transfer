@@ -24,6 +24,9 @@ Makefile
 *.ipch
 *.pch
 *.log
+*.ppm
+received_frame.ppm
+tof_image.ppm
 *.tmp
 *.bak
 *.ncb

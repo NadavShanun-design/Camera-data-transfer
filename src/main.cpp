@@ -2,9 +2,14 @@
 #include <fstream>
 #include <vector>
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 #include "tof_data_generator.h"
 #include "color_map.h"
 #include "ply_loader.h"
+#include "mock_star_api.h"
+#include "spacewire_link.h"
 
 // Save a color image to PPM format (simple image format)
 void savePPM(const std::string& filename, const std::vector<RGB>& pixels, size_t width, size_t height) {
@@ -20,7 +25,7 @@ void savePPM(const std::string& filename, const std::vector<RGB>& pixels, size_t
     std::cout << "Saved color-mapped ToF image to " << filename << std::endl;
 }
 
-int main() {
+int runDemo() {
     std::cout << "=== ToF Simulator - Advanced Demo ===" << std::endl;
     std::cout << "=====================================" << std::endl;
     
@@ -106,4 +111,145 @@ int main() {
     std::cout << "- Create interactive viewer for both 2D and 3D data" << std::endl;
     
     return 0;
-} 
+}
+
+void printUsage(const char* argv0) {
+    std::cerr << "Usage: " << argv0 << " [--link-sim [--ber X] [--drop X] [--reorder X]\n"
+              << "                    [--seed N] [--link-mbps N] [--no-arq]]\n";
+}
+
+bool parseDoubleArg(const char* flag, int& i, int argc, char** argv, double& out) {
+    if (i + 1 >= argc) {
+        std::cerr << "Missing value for " << flag << std::endl;
+        return false;
+    }
+    char* end = nullptr;
+    out = std::strtod(argv[++i], &end);
+    if (end == argv[i] || *end != '\0') {
+        std::cerr << "Invalid value for " << flag << ": " << argv[i] << std::endl;
+        return false;
+    }
+    return true;
+}
+
+bool parseUintArg(const char* flag, int& i, int argc, char** argv, unsigned long& out) {
+    if (i + 1 >= argc) {
+        std::cerr << "Missing value for " << flag << std::endl;
+        return false;
+    }
+    char* end = nullptr;
+    out = std::strtoul(argv[++i], &end, 10);
+    if (end == argv[i] || *end != '\0') {
+        std::cerr << "Invalid value for " << flag << ": " << argv[i] << std::endl;
+        return false;
+    }
+    return true;
+}
+
+int runLinkSim(const LinkConfig& config) {
+    std::cout << "=== ToF Simulator - SpaceWire Link Lab ===" << std::endl;
+    std::cout << "==========================================" << std::endl;
+
+    ToFDataGenerator tofGen(64, 64, 4);
+    auto frameBytes = tofGen.getFramePacket(0, 0, 64 * 64);
+
+    MockStarAPI api;
+    api.setVerbose(false);
+    auto devices = api.getDeviceList();
+    if (devices.empty()) {
+        std::cerr << "No MockStarAPI devices available" << std::endl;
+        return 1;
+    }
+    const int deviceId = devices.front().id;
+    const int channelId = api.openChannelToLocalDevice(deviceId, 0);
+    if (channelId < 0) {
+        std::cerr << "Failed to open MockStarAPI channel" << std::endl;
+        return 1;
+    }
+
+    std::cout << "Device: " << api.getDeviceTypeAsString(deviceId) << std::endl;
+    std::cout << "Channel: " << channelId << std::endl;
+    std::cout << "Packetizing 64x64 ToF frame over SpaceWire-style packets..." << std::endl;
+
+    LinkResult result = transferFrame(frameBytes, 64, 64, 0, config, &api, channelId);
+    api.closeChannel(channelId);
+
+    std::vector<uint16_t> original16;
+    for (size_t i = 0; i + 1 < frameBytes.size(); i += 2) {
+        original16.push_back(static_cast<uint16_t>(frameBytes[i] | (frameBytes[i + 1] << 8)));
+    }
+    float vmin = static_cast<float>(*std::min_element(original16.begin(), original16.end()));
+    float vmax = static_cast<float>(*std::max_element(original16.begin(), original16.end()));
+
+    std::vector<RGB> colorPixels;
+    colorPixels.reserve(64 * 64);
+    const RGB magenta{255, 0, 255};
+    for (size_t p = 0; p < 64 * 64; ++p) {
+        if (!result.pixelValid[p]) {
+            colorPixels.push_back(magenta);
+            continue;
+        }
+        const uint16_t value = static_cast<uint16_t>(
+            result.frameBytes[p * 2] | (result.frameBytes[p * 2 + 1] << 8));
+        colorPixels.push_back(jetColorMap(static_cast<float>(value), vmin, vmax));
+    }
+
+    savePPM("received_frame.ppm", colorPixels, 64, 64);
+    std::cout << "\n" << formatLinkStatsTable(config, result.stats);
+    return result.stats.frameComplete || !config.arqEnabled ? 0 : 1;
+}
+
+int main(int argc, char** argv) {
+    if (argc == 1) {
+        return runDemo();
+    }
+
+    bool linkSim = false;
+    LinkConfig config;
+    // Defaults used only when --link-sim is selected.
+    config.ber = 1e-5;
+    config.dropRate = 0.02;
+    config.reorderRate = 0.10;
+    config.seed = 1;
+    config.linkMbps = 200.0;
+    config.arqEnabled = true;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--link-sim") {
+            linkSim = true;
+        } else if (arg == "--ber") {
+            if (!parseDoubleArg("--ber", i, argc, argv, config.ber)) return 1;
+        } else if (arg == "--drop") {
+            if (!parseDoubleArg("--drop", i, argc, argv, config.dropRate)) return 1;
+        } else if (arg == "--reorder") {
+            if (!parseDoubleArg("--reorder", i, argc, argv, config.reorderRate)) return 1;
+        } else if (arg == "--seed") {
+            unsigned long seed = 0;
+            if (!parseUintArg("--seed", i, argc, argv, seed)) return 1;
+            config.seed = static_cast<uint32_t>(seed);
+        } else if (arg == "--link-mbps") {
+            if (!parseDoubleArg("--link-mbps", i, argc, argv, config.linkMbps)) return 1;
+        } else if (arg == "--no-arq") {
+            config.arqEnabled = false;
+        } else if (arg == "--help" || arg == "-h") {
+            printUsage(argv[0]);
+            return 0;
+        } else {
+            std::cerr << "Unknown argument: " << arg << std::endl;
+            printUsage(argv[0]);
+            return 1;
+        }
+    }
+
+    if (!linkSim) {
+        std::cerr << "Link options require --link-sim" << std::endl;
+        printUsage(argv[0]);
+        return 1;
+    }
+    if (config.linkMbps <= 0.0) {
+        std::cerr << "--link-mbps must be positive" << std::endl;
+        return 1;
+    }
+    return runLinkSim(config);
+}
